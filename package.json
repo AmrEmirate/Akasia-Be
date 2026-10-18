@@ -11,7 +11,8 @@
     "prisma:push": "prisma db push",
     "prisma:studio": "prisma studio",
     "seed": "ts-node src/prisma/seed.ts",
-    "db:clean": "ts-node src/prisma/clean-db.ts"
+    "db:clean": "ts-node src/prisma/clean-db.ts",
+    "test:whitebox": "ts-node src/tests/whitebox.test.ts"
   },
   "dependencies": {
     "@prisma/client": "5.19.0",
