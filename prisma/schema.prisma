@@ -1,0 +1,173 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Agent {
+  id                 String                 @id @default(uuid())
+  agentId            String                 @unique // e.g. AG-0418
+  branchName         String                 // e.g. "Gerai Kuningan Tower 2"
+  buildingName       String                 // e.g. "Kuningan Tower 2, Lantai Dasar LG-09"
+  picName            String                 // e.g. "Budi Santoso"
+  phone              String
+  cashDrawerBalance  Float                  @default(0.0)
+  commissionBalance  Float                  @default(0.0)
+  isActive           Boolean                @default(true)
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+
+  shifts             CashierShift[]
+  transactions       Transaction[]
+  manifestBatches    ManifestBatch[]
+  settlements        CommissionSettlement[]
+
+  @@map("agents")
+}
+
+model CashierShift {
+  id           String        @id @default(uuid())
+  shiftCode    String        @unique // e.g. KS-0914
+  agentId      String
+  cashierName  String        // e.g. "Budi S. (Shift Pagi)"
+  shiftType    String        // "MORNING", "EVENING"
+  startingCash Float         @default(500000.0)
+  currentCash  Float         @default(500000.0)
+  status       String        @default("OPEN") // "OPEN", "CLOSED"
+  openedAt     DateTime      @default(now())
+  closedAt     DateTime?
+
+  agent        Agent         @relation(fields: [agentId], references: [id])
+  transactions Transaction[]
+
+  @@map("cashier_shifts")
+}
+
+model Customer {
+  id           String        @id @default(uuid())
+  customerId   String        @unique // e.g. CUS-88219
+  fullName     String        // e.g. "Hendra"
+  companyName  String?       // e.g. "PT Mega Pratama"
+  phone        String        @unique // e.g. "0812-8877-3321"
+  address      String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  transactions Transaction[]
+
+  @@map("customers")
+}
+
+model Transaction {
+  id                  String         @id @default(uuid())
+  transactionId       String         @unique // e.g. TRX-20241028-0042
+  agentId             String
+  shiftId             String?
+  customerId          String?
+
+  senderName          String
+  senderPhone         String
+  senderAddress       String
+
+  recipientName       String
+  recipientPhone      String
+  recipientAddress    String
+  destinationHub      String         // e.g. "HUB JKT-SELATAN", "HUB BDO-01"
+
+  serviceLevel        String         // "ID Express Standard (REG)", "ID Express SameDay", "ID Express Cargo (LITE)"
+  actualWeightKg      Float
+  lengthCm            Float
+  widthCm             Float
+  heightCm            Float
+  volumetricWeightKg  Float          // (L*W*H)/6000
+  chargeableWeightKg  Float          // max(actual, volumetric)
+  isVolumetricHigher  Boolean        @default(false)
+
+  shippingFee         Float
+  insuranceFee        Float          @default(0.0)
+  totalAmount         Float
+  paymentMethod       String         // "CASH", "QRIS", "STORED_LEDGER"
+  paymentStatus       String         @default("PAID")
+
+  idExpressAwb        String         @unique // e.g. ID01928472910
+  manifestBatchId     String?
+  stagingBin          String         @default("BIN-A1")
+
+  status              String         @default("STAGED")
+  // "STAGED", "MANIFESTED", "HANDED_OVER", "IN_TRANSIT", "DELIVERED"
+
+  subAgentCommission  Float          @default(0.0) // sub-agent share e.g. 20%
+  printedCount        Int            @default(1)
+
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  agent               Agent          @relation(fields: [agentId], references: [id])
+  shift               CashierShift?  @relation(fields: [shiftId], references: [id])
+  customer            Customer?      @relation(fields: [customerId], references: [id])
+  manifestBatch       ManifestBatch? @relation(fields: [manifestBatchId], references: [id])
+  complaintLogs       ComplaintLog[]
+
+  @@map("transactions")
+}
+
+model ManifestBatch {
+  id                 String        @id @default(uuid())
+  manifestBatchId    String        @unique // e.g. MNF-JKT04-20241028-003
+  agentId            String
+  fleetDriverName    String?       // e.g. "Rahmat (ID Express Fleet 04)"
+  driverPhone        String?       // e.g. "0812-9988-7711"
+  vehiclePlate       String?       // e.g. "B 9482 UDF"
+  driverSignatureUrl String?       // digital signature data
+  status             String        @default("OPEN") // "OPEN", "SEALED", "PICKED_UP"
+  totalParcels       Int           @default(0)
+  totalWeightKg      Float         @default(0.0)
+  sealedAt           DateTime?
+  pickedUpAt         DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  agent              Agent         @relation(fields: [agentId], references: [id])
+  transactions       Transaction[]
+
+  @@map("manifest_batches")
+}
+
+model CommissionSettlement {
+  id                    String    @id @default(uuid())
+  settlementId          String    @unique // e.g. STL-202410-001
+  agentId               String
+  periodMonth           String    // e.g. "2024-10"
+  totalVolumeParcels    Int
+  totalGrossRevenue     Float
+  tierCommissionPercent Float     // e.g. 20.0
+  totalCommissionEarned Float
+  status                String    @default("CALCULATED") // "CALCULATED", "INVOICED", "PAID_OUT"
+  paidAt                DateTime?
+  createdAt             DateTime  @default(now())
+
+  agent                 Agent     @relation(fields: [agentId], references: [id])
+
+  @@map("commission_settlements")
+}
+
+model ComplaintLog {
+  id             String       @id @default(uuid())
+  transactionId  String?
+  idExpressAwb   String?
+  customerPhone  String?
+  reporterName   String
+  issueCategory  String       // "DELAYED", "DAMAGED", "WRONG_ADDRESS", "GENERAL_INQUIRY"
+  notes          String
+  resolution     String?
+  status         String       @default("OPEN") // "OPEN", "FOLLOWED_UP", "RESOLVED"
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  transaction    Transaction? @relation(fields: [transactionId], references: [id])
+
+  @@map("complaint_logs")
+}

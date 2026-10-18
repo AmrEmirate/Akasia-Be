@@ -1,0 +1,354 @@
+import { Router, Request, Response } from 'express';
+import prisma from '../prisma/client';
+
+const router = Router();
+
+// Rate Calculation with Live Physical Scale & Volumetric Audit
+router.post('/calculate-rate', (req: Request, res: Response) => {
+  try {
+    const { actualWeightKg = 1.0, lengthCm = 20, widthCm = 15, heightCm = 10, destinationCity = 'Jakarta' } = req.body;
+
+    const actual = Number(actualWeightKg) || 1.0;
+    const l = Number(lengthCm) || 20;
+    const w = Number(widthCm) || 15;
+    const h = Number(heightCm) || 10;
+
+    // Standard courier volumetric formula: (L * W * H) / 6000
+    const volumetric = Number(((l * w * h) / 6000).toFixed(2));
+    const isVolumetricHigher = volumetric > actual;
+    const chargeableWeight = Math.max(actual, volumetric);
+
+    // ID Express dedicated rates
+    const basePerKg = destinationCity.toLowerCase().includes('jakarta') ? 9000 : 12000;
+
+    const services = [
+      {
+        id: 'REG',
+        name: 'ID Express Standard (REG)',
+        estimatedDays: '1 - 2 Hari',
+        ratePerKg: basePerKg,
+        shippingFee: Math.round(chargeableWeight * basePerKg),
+        insuranceFee: 1500,
+        subAgentCommissionPercent: 20,
+        commissionEarned: Math.round(chargeableWeight * basePerKg * 0.2),
+      },
+      {
+        id: 'SAMEDAY',
+        name: 'ID Express SameDay',
+        estimatedDays: 'Hari Ini Sampai (Cutoff 12:00)',
+        ratePerKg: basePerKg * 2.2,
+        shippingFee: Math.round(chargeableWeight * basePerKg * 2.2),
+        insuranceFee: 3000,
+        subAgentCommissionPercent: 20,
+        commissionEarned: Math.round(chargeableWeight * basePerKg * 2.2 * 0.2),
+      },
+      {
+        id: 'CARGO',
+        name: 'ID Express Cargo (LITE)',
+        estimatedDays: '2 - 3 Hari',
+        ratePerKg: Math.round(basePerKg * 0.75),
+        shippingFee: Math.max(45000, Math.round(chargeableWeight * basePerKg * 0.75)),
+        insuranceFee: 5000,
+        subAgentCommissionPercent: 20,
+        commissionEarned: Math.round(Math.max(45000, chargeableWeight * basePerKg * 0.75) * 0.2),
+      },
+    ];
+
+    res.json({
+      success: true,
+      scaleReadout: {
+        actualWeightKg: actual,
+        dimensions: { lengthCm: l, widthCm: w, heightCm: h },
+        volumetricWeightKg: volumetric,
+        chargeableWeightKg: chargeableWeight,
+        isVolumetricHigher,
+        auditNote: isVolumetricHigher
+          ? `Peringatan Volumetrik: Bobot dimensi (${volumetric} kg) melebihi berat timbangan (${actual} kg). Tagihan menggunakan bobot volumetrik.`
+          : `Validasi Normal: Berat fisik (${actual} kg) lebih dominan dari volumetrik (${volumetric} kg).`,
+      },
+      services,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POS Counter Booking & Thermal Label Generation
+router.post('/booking', async (req: Request, res: Response) => {
+  try {
+    const {
+      agentId = 'AG-0418',
+      senderName,
+      senderPhone,
+      senderAddress = 'Kuningan Tower 2, Jaksel',
+      recipientName,
+      recipientPhone,
+      recipientAddress,
+      destinationHub = 'HUB JKT-SELATAN',
+      serviceLevel = 'ID Express Standard (REG)',
+      actualWeightKg = 1.0,
+      lengthCm = 20,
+      widthCm = 15,
+      heightCm = 10,
+      shippingFee = 18000,
+      insuranceFee = 1500,
+      paymentMethod = 'CASH', // CASH, QRIS, STORED_LEDGER
+      stagingBin = 'BIN-A1',
+    } = req.body;
+
+    if (!senderPhone || !recipientPhone || !recipientName || !recipientAddress) {
+      return res.status(400).json({ success: false, message: 'Data pengirim dan penerima wajib lengkap' });
+    }
+
+    const agent = await prisma.agent.findFirst({
+      where: { OR: [{ agentId }, { id: agentId }] },
+    });
+
+    if (!agent) {
+      return res.status(404).json({ success: false, message: 'Data sub-agen tidak ditemukan' });
+    }
+
+    // Active shift
+    const activeShift = await prisma.cashierShift.findFirst({
+      where: { agentId: agent.id, status: 'OPEN' },
+      orderBy: { openedAt: 'desc' },
+    });
+
+    // Active manifest batch
+    let activeBatch = await prisma.manifestBatch.findFirst({
+      where: { agentId: agent.id, status: 'OPEN' },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!activeBatch) {
+      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      activeBatch = await prisma.manifestBatch.create({
+        data: {
+          manifestBatchId: `MNF-JKT04-${today}-001`,
+          agentId: agent.id,
+          status: 'OPEN',
+          totalParcels: 0,
+          totalWeightKg: 0,
+        },
+      });
+    }
+
+    // Customer Auto-Lookup or creation
+    let customer = await prisma.customer.findFirst({
+      where: { phone: senderPhone },
+    });
+
+    if (!customer) {
+      const cCount = await prisma.customer.count();
+      customer = await prisma.customer.create({
+        data: {
+          customerId: `CUS-${String(cCount + 88200)}`,
+          fullName: senderName,
+          phone: senderPhone,
+          address: senderAddress,
+        },
+      });
+    }
+
+    // Volumetric calculation
+    const actual = Number(actualWeightKg);
+    const l = Number(lengthCm);
+    const w = Number(widthCm);
+    const h = Number(heightCm);
+    const volumetric = Number(((l * w * h) / 6000).toFixed(2));
+    const isVolumetricHigher = volumetric > actual;
+    const chargeableWeight = Math.max(actual, volumetric);
+
+    const totalAmount = Number(shippingFee) + Number(insuranceFee);
+    const subAgentCommission = Math.round(Number(shippingFee) * 0.2); // 20% commission
+
+    const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const randTrx = Math.floor(1000 + Math.random() * 9000);
+    const transactionId = `TRX-${todayStr}-${randTrx}`;
+    const idExpressAwb = `ID01${Math.floor(100000000 + Math.random() * 900000000)}`;
+
+    const transaction = await prisma.$transaction(async (tx) => {
+      // 1. Create transaction record
+      const trx = await tx.transaction.create({
+        data: {
+          transactionId,
+          agentId: agent.id,
+          shiftId: activeShift ? activeShift.id : undefined,
+          customerId: customer?.id,
+          senderName,
+          senderPhone,
+          senderAddress,
+          recipientName,
+          recipientPhone,
+          recipientAddress,
+          destinationHub,
+          serviceLevel,
+          actualWeightKg: actual,
+          lengthCm: l,
+          widthCm: w,
+          heightCm: h,
+          volumetricWeightKg: volumetric,
+          chargeableWeightKg: chargeableWeight,
+          isVolumetricHigher,
+          shippingFee: Number(shippingFee),
+          insuranceFee: Number(insuranceFee),
+          totalAmount,
+          paymentMethod,
+          paymentStatus: 'PAID',
+          idExpressAwb,
+          manifestBatchId: activeBatch!.id,
+          stagingBin,
+          status: 'STAGED',
+          subAgentCommission,
+          printedCount: 1,
+        },
+      });
+
+      // 2. Update Manifest Batch count and weight
+      await tx.manifestBatch.update({
+        where: { id: activeBatch!.id },
+        data: {
+          totalParcels: { increment: 1 },
+          totalWeightKg: { increment: chargeableWeight },
+        },
+      });
+
+      // 3. Update Cash drawer if CASH
+      if (paymentMethod === 'CASH' && activeShift) {
+        await tx.cashierShift.update({
+          where: { id: activeShift.id },
+          data: {
+            currentCash: { increment: totalAmount },
+          },
+        });
+
+        await tx.agent.update({
+          where: { id: agent.id },
+          data: {
+            cashDrawerBalance: { increment: totalAmount },
+            commissionBalance: { increment: subAgentCommission },
+          },
+        });
+      } else {
+        await tx.agent.update({
+          where: { id: agent.id },
+          data: {
+            commissionBalance: { increment: subAgentCommission },
+          },
+        });
+      }
+
+      return trx;
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Transaksi POS berhasil & resi thermal ID Express dicetak',
+      transaction,
+      thermalPrintData: {
+        carrier: 'ID EXPRESS',
+        subAgentCode: agent.agentId,
+        branchName: agent.branchName,
+        idExpressAwb,
+        barcode1D: idExpressAwb,
+        destinationHub,
+        serviceLevel,
+        actualWeightKg: actual,
+        volumetricWeightKg: volumetric,
+        chargeableWeightKg: chargeableWeight,
+        isVolumetricHigher,
+        sender: { name: senderName, phone: senderPhone, address: senderAddress },
+        recipient: { name: recipientName, phone: recipientPhone, address: recipientAddress },
+        totalAmount,
+        paymentMethod,
+        printTimestamp: new Date().toISOString(),
+        stagingBin,
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Active POS Session Overview (Shifts, Tally, Live Scale COM port)
+router.get('/active-session', async (req: Request, res: Response) => {
+  try {
+    const agent = await prisma.agent.findFirst({
+      where: { agentId: 'AG-0418' },
+      include: {
+        shifts: {
+          where: { status: 'OPEN' },
+          orderBy: { openedAt: 'desc' },
+          take: 1,
+        },
+        manifestBatches: {
+          where: { status: 'OPEN' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+
+    if (!agent) {
+      return res.status(404).json({ success: false, message: 'Agent tidak ditemukan' });
+    }
+
+    const activeShift = agent.shifts[0] || null;
+    const activeBatch = agent.manifestBatches[0] || null;
+
+    // Total packages booked in shift
+    const shiftTransactionsCount = activeShift
+      ? await prisma.transaction.count({ where: { shiftId: activeShift.id } })
+      : 0;
+
+    res.json({
+      success: true,
+      session: {
+        agent: {
+          agentId: agent.agentId,
+          branchName: agent.branchName,
+          buildingName: agent.buildingName,
+          cashDrawerBalance: agent.cashDrawerBalance,
+          commissionBalance: agent.commissionBalance,
+        },
+        activeShift: activeShift
+          ? {
+              shiftCode: activeShift.shiftCode,
+              cashierName: activeShift.cashierName,
+              shiftType: activeShift.shiftType,
+              startingCash: activeShift.startingCash,
+              currentCash: activeShift.currentCash,
+              packagesBooked: shiftTransactionsCount,
+            }
+          : null,
+        activeBatch: activeBatch
+          ? {
+              manifestBatchId: activeBatch.manifestBatchId,
+              totalParcels: activeBatch.totalParcels,
+              totalWeightKg: activeBatch.totalWeightKg,
+            }
+          : null,
+        hardwareDevices: {
+          thermalPrinter: {
+            model: 'Xprinter XP-420B',
+            paperSize: '100x150mm Thermal Roll',
+            status: 'READY',
+          },
+          digitalScale: {
+            port: 'COM3 (Serial RS232)',
+            status: 'CONNECTED',
+            liveWeightKg: '02.45 kg',
+          },
+          barcodeScanner: {
+            type: 'USB 1D/2D Laser Scanner',
+            status: 'ACTIVE_LISTENING',
+          },
+        },
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+export default router;

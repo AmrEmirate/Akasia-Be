@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Compiled TypeScript output
+dist/
+build/
+
+# Debug and runtime logs
+logs/
+*.log
+npm-debug.log*
+
+# Environment files - NEVER COMMIT SECRETS
+.env
+.env.*
+!.env.example
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# TypeScript cache
+*.tsbuildinfo
