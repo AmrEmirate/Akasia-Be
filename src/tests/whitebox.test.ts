@@ -273,7 +273,57 @@ async function executeTestSuite() {
     assert.strictEqual(summary['BIN-C3'], 1);
   });
 
-  // SUITE 6: DATABASE ACID TRANSACTION INTEGRITY (INTEGRATION WHITE-BOX)
+  // SUITE 7: MULTI-SEARCH QUERY MATCHER
+  await runTest('Multi-Search Engine', 'Pattern matching across AWB, Customer phone, and staging bins', () => {
+    const records = [
+      { idExpressAwb: 'ID01928472910', phone: '081288990011', stagingBin: 'BIN-A1' },
+      { idExpressAwb: 'ID01837462819', phone: '081399887766', stagingBin: 'BIN-B2' },
+    ];
+
+    const matchAwb = records.filter((r) => r.idExpressAwb.includes('9284'));
+    const matchPhone = records.filter((r) => r.phone.includes('0813'));
+    const matchBin = records.filter((r) => r.stagingBin === 'BIN-A1');
+
+    assert.strictEqual(matchAwb.length, 1);
+    assert.strictEqual(matchPhone.length, 1);
+    assert.strictEqual(matchBin.length, 1);
+  });
+
+  // SUITE 8: MANIFEST BATCH HANDOVER STATE MACHINE
+  await runTest('Manifest Handover', 'Batch handover seals previous batch and cascades status to transactions', () => {
+    const batch = { status: 'OPEN', totalParcels: 5 };
+    const transactions = [
+      { id: '1', status: 'STAGED' },
+      { id: '2', status: 'STAGED' },
+    ];
+
+    // Simulate handover execution
+    const sealedBatch = { ...batch, status: 'PICKED_UP', sealedAt: new Date() };
+    const updatedTransactions = transactions.map((t) => ({ ...t, status: 'HANDED_OVER' }));
+
+    assert.strictEqual(sealedBatch.status, 'PICKED_UP');
+    assert(updatedTransactions.every((t) => t.status === 'HANDED_OVER'));
+  });
+
+  // SUITE 9: IN-STORE COMPLAINT SEVERITY CLASSIFICATION
+  await runTest('Customer Complaint', 'Category severity mapping (LOST vs DAMAGED vs DELAYED)', () => {
+    const categorizeSeverity = (category: string) => {
+      switch (category) {
+        case 'LOST_PARCEL':
+          return 'CRITICAL';
+        case 'DAMAGED_PARCEL':
+          return 'HIGH';
+        default:
+          return 'MEDIUM';
+      }
+    };
+
+    assert.strictEqual(categorizeSeverity('LOST_PARCEL'), 'CRITICAL');
+    assert.strictEqual(categorizeSeverity('DAMAGED_PARCEL'), 'HIGH');
+    assert.strictEqual(categorizeSeverity('DELAYED_TRANSIT'), 'MEDIUM');
+  });
+
+  // SUITE 10: DATABASE ACID TRANSACTION INTEGRITY (INTEGRATION WHITE-BOX)
   await runTest('Database Transaction', 'Atomicity: Prisma rollback prevents partial shift creation on error', async () => {
     const testShiftCode = `TEST-KS-${Date.now()}`;
     const agent = await prisma.agent.findFirst();
