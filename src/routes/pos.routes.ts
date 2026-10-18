@@ -284,11 +284,109 @@ router.post('/booking', async (req: Request, res: Response) => {
   }
 });
 
-// Active POS Session Overview (Shifts, Tally, Live Scale COM port)
+// Open Cashier Shift
+router.post('/shift/open', async (req: Request, res: Response) => {
+  try {
+    const { agentId, cashierName, shiftType = 'MORNING', startingCash = 500000 } = req.body;
+    if (!cashierName) {
+      return res.status(400).json({ success: false, message: 'Nama kasir wajib diisi' });
+    }
+
+    const agent = await prisma.agent.findFirst({
+      where: agentId ? { OR: [{ agentId }, { id: agentId }] } : { isActive: true },
+    });
+
+    if (!agent) {
+      return res.status(404).json({ success: false, message: 'Data agen/gerai tidak ditemukan' });
+    }
+
+    // Check if there is already an open shift
+    const existingShift = await prisma.cashierShift.findFirst({
+      where: { agentId: agent.id, status: 'OPEN' },
+    });
+
+    if (existingShift) {
+      return res.status(400).json({
+        success: false,
+        message: `Shift kasir (${existingShift.shiftCode} - ${existingShift.cashierName}) masih terbuka. Tutup shift terlebih dahulu sebelum membuka shift baru.`,
+        shift: existingShift,
+      });
+    }
+
+    const shiftCount = await prisma.cashierShift.count();
+    const shiftCode = `KS-${String(shiftCount + 1000).slice(-4)}`;
+    const startCash = Number(startingCash) || 0;
+
+    const newShift = await prisma.cashierShift.create({
+      data: {
+        shiftCode,
+        agentId: agent.id,
+        cashierName,
+        shiftType,
+        startingCash: startCash,
+        currentCash: startCash,
+        status: 'OPEN',
+      },
+    });
+
+    await prisma.agent.update({
+      where: { id: agent.id },
+      data: { cashDrawerBalance: startCash },
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Shift kasir ${shiftCode} (${cashierName}) berhasil dibuka`,
+      shift: newShift,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Close Cashier Shift & Reconcile Physical Cash
+router.post('/shift/close', async (req: Request, res: Response) => {
+  try {
+    const { shiftId, actualCashCount, notes } = req.body;
+    const shift = await prisma.cashierShift.findFirst({
+      where: shiftId ? { OR: [{ id: shiftId }, { shiftCode: shiftId }] } : { status: 'OPEN' },
+      include: { agent: true },
+    });
+
+    if (!shift) {
+      return res.status(404).json({ success: false, message: 'Shift aktif tidak ditemukan' });
+    }
+
+    const closed = await prisma.cashierShift.update({
+      where: { id: shift.id },
+      data: {
+        status: 'CLOSED',
+        closedAt: new Date(),
+      },
+    });
+
+    res.json({
+      success: true,
+      message: `Shift kasir ${shift.shiftCode} berhasil ditutup & direkonsiliasi`,
+      shift: closed,
+      reconciliation: {
+        systemRecordedCash: shift.currentCash,
+        physicalCashCounted: Number(actualCashCount) || shift.currentCash,
+        cashDifference: (Number(actualCashCount) || shift.currentCash) - shift.currentCash,
+        notes: notes || 'Tutup shift operasional harian kasir',
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Active POS Session Overview (Shifts, Tally, Hardware Status)
 router.get('/active-session', async (req: Request, res: Response) => {
   try {
+    const { agentId } = req.query;
     const agent = await prisma.agent.findFirst({
-      where: { agentId: 'AG-0418' },
+      where: agentId ? { OR: [{ agentId: String(agentId) }, { id: String(agentId) }] } : { isActive: true },
       include: {
         shifts: {
           where: { status: 'OPEN' },
@@ -327,16 +425,19 @@ router.get('/active-session', async (req: Request, res: Response) => {
         },
         activeShift: activeShift
           ? {
+              id: activeShift.id,
               shiftCode: activeShift.shiftCode,
               cashierName: activeShift.cashierName,
               shiftType: activeShift.shiftType,
               startingCash: activeShift.startingCash,
               currentCash: activeShift.currentCash,
               packagesBooked: shiftTransactionsCount,
+              openedAt: activeShift.openedAt,
             }
           : null,
         activeBatch: activeBatch
           ? {
+              id: activeBatch.id,
               manifestBatchId: activeBatch.manifestBatchId,
               totalParcels: activeBatch.totalParcels,
               totalWeightKg: activeBatch.totalWeightKg,
