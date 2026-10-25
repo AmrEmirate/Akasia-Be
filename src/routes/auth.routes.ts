@@ -2,9 +2,9 @@ import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import prisma from '../prisma/client';
+import { JWT_SECRET } from '../middleware/auth.middleware';
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'akasia_logistik_super_secret_jwt_key_2026';
 
 // Standard Pre-configured Accounts (Fallback & Initial System Users)
 const DEFAULT_ACCOUNTS = [
@@ -39,6 +39,24 @@ const DEFAULT_ACCOUNTS = [
     branchName: 'Gerai Sudirman Plaza',
   },
 ];
+
+// Helper to determine permissions per role
+function getRolePermissions(role: string) {
+  const isPusat = role === 'AKASIA_PUSAT';
+  return {
+    isPusat,
+    isSubAgent: !isPusat,
+    canAccessPos: true,
+    canAccessManifest: true,
+    canAccessCentralSettlement: isPusat,
+    canAccessSubAgentSettlement: true,
+    canAuditAllBranches: isPusat,
+    canPayoutSubAgents: isPusat,
+    roleTitle: isPusat
+      ? 'Superadmin Akasia Sentral (Klaim 25% ID Express)'
+      : 'Kasir / Petugas Loket Gerai (Bagi Hasil 20%)',
+  };
+}
 
 // Helper to generate JWT token
 function generateToken(payload: any) {
@@ -92,7 +110,7 @@ router.post('/login', async (req: Request, res: Response) => {
         fullName: user.fullName,
         role: user.role,
         agentId: user.agent?.agentId || user.agentId,
-        branchName: user.agent?.branchName || (user.role === 'AKASIA_PUSAT' ? 'Kantor Pusat Akasia' : 'Gerai Sub-Agent'),
+        branchName: user.agent?.branchName || (user.role === 'AKASIA_PUSAT' ? 'Kantor Pusat Akasia Logistik' : 'Gerai Sub-Agent'),
       };
 
       const token = generateToken(tokenPayload);
@@ -101,7 +119,10 @@ router.post('/login', async (req: Request, res: Response) => {
         success: true,
         message: `Login berhasil sebagai ${user.fullName} (${user.role})`,
         token,
-        user: tokenPayload,
+        user: {
+          ...tokenPayload,
+          permissions: getRolePermissions(user.role),
+        },
       });
     }
 
@@ -136,7 +157,10 @@ router.post('/login', async (req: Request, res: Response) => {
         success: true,
         message: `Login berhasil sebagai ${defaultMatch.fullName} (${defaultMatch.role})`,
         token,
-        user: tokenPayload,
+        user: {
+          ...tokenPayload,
+          permissions: getRolePermissions(defaultMatch.role),
+        },
       });
     }
 
@@ -165,7 +189,10 @@ router.get('/me', async (req: Request, res: Response) => {
       const decoded: any = jwt.verify(token, JWT_SECRET);
       return res.json({
         success: true,
-        user: decoded,
+        user: {
+          ...decoded,
+          permissions: getRolePermissions(decoded.role),
+        },
       });
     } catch (jwtErr) {
       return res.status(401).json({

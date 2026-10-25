@@ -1,15 +1,27 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../prisma/client';
+import { optionalAuth } from '../middleware/auth.middleware';
 
 const router = Router();
 
 // Current Manifest Batch & Staged Parcels
-router.get('/current', async (req: Request, res: Response) => {
+router.get('/current', optionalAuth, async (req: Request, res: Response) => {
   try {
+    const { agentId } = req.query;
+    const effectiveAgentId = agentId || req.user?.agentId;
+
+    const whereClause: any = { status: 'OPEN' };
+    if (effectiveAgentId) {
+      whereClause.agent = {
+        OR: [{ agentId: String(effectiveAgentId) }, { id: String(effectiveAgentId) }],
+      };
+    }
+
     const batch = await prisma.manifestBatch.findFirst({
-      where: { status: 'OPEN' },
+      where: whereClause,
       orderBy: { createdAt: 'desc' },
       include: {
+        agent: true,
         transactions: {
           orderBy: { createdAt: 'desc' },
           select: {
@@ -49,6 +61,10 @@ router.get('/current', async (req: Request, res: Response) => {
         status: batch.status,
         totalParcels: batch.totalParcels,
         totalWeightKg: batch.totalWeightKg,
+        agent: batch.agent ? {
+          agentId: batch.agent.agentId,
+          branchName: batch.agent.branchName,
+        } : null,
         binsSummary,
         transactions: batch.transactions,
       },

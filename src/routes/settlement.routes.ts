@@ -1,10 +1,11 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../prisma/client';
+import { authenticateToken, requireRole } from '../middleware/auth.middleware';
 
 const router = Router();
 
-// Get list of all registered sub-agents (for Akasia Pusat selector & filter)
-router.get('/agents', async (req: Request, res: Response) => {
+// Get list of all registered sub-agents (Only for Akasia Pusat selector & audit)
+router.get('/agents', authenticateToken, requireRole('AKASIA_PUSAT'), async (req: Request, res: Response) => {
   try {
     const agents = await prisma.agent.findMany({
       orderBy: { agentId: 'asc' },
@@ -26,15 +27,21 @@ router.get('/agents', async (req: Request, res: Response) => {
   }
 });
 
-// Commission & Settlement Periodic Summary (Role-Aware: Sub-Agent vs Akasia Pusat)
-router.get('/summary', async (req: Request, res: Response) => {
+// Commission & Settlement Periodic Summary (Role-Aware & Guarded: Sub-Agent vs Akasia Pusat)
+router.get('/summary', authenticateToken, async (req: Request, res: Response) => {
   try {
     const { period = '2024-10', role = 'sub_agent', agentId } = req.query;
+    const currentUser = req.user!;
 
-    // =========================================================================
-    // 1. TAMPILAN AKASIA PUSAT (KANTOR PUSAT / SUPERADMIN)
-    // =========================================================================
+    // RBAC Security Check: If client asks for 'akasia_pusat' view, ensure caller is AKASIA_PUSAT
     if (role === 'akasia_pusat') {
+      if (currentUser.role !== 'AKASIA_PUSAT') {
+        return res.status(403).json({
+          success: false,
+          message: 'Akses Ditolak (403 Forbidden): Data konsolidasi sentral dan klaim komisi 25% ID Express hanya dapat diakses oleh Akasia Pusat.',
+        });
+      }
+
       const allAgents = await prisma.agent.findMany({
         orderBy: { agentId: 'asc' },
         include: {
@@ -136,8 +143,13 @@ router.get('/summary', async (req: Request, res: Response) => {
     // 2. TAMPILAN SUB-AGENT (GERAI POS)
     // PRIVASI: SUB-AGENT TIDAK MELIHAT KOMISI ID EXPRESS KE PUSAT (25%)
     // =========================================================================
+    // Strict isolation: Sub-Agent can ONLY see their own bound branch data
+    const effectiveAgentId = currentUser.role === 'SUB_AGENT'
+      ? (currentUser.agentId || 'AG-0418')
+      : (agentId ? String(agentId) : 'AG-0418');
+
     const agent = await prisma.agent.findFirst({
-      where: agentId ? { OR: [{ agentId: String(agentId) }, { id: String(agentId) }] } : { agentId: 'AG-0418' },
+      where: { OR: [{ agentId: effectiveAgentId }, { id: effectiveAgentId }] },
     });
 
     if (!agent) {
@@ -209,17 +221,27 @@ router.get('/summary', async (req: Request, res: Response) => {
 });
 
 // Trigger settlement payout to sub-agent
-router.post('/payout', async (req: Request, res: Response) => {
+router.post('/payout', authenticateToken, async (req: Request, res: Response) => {
   try {
     const { settlementId, agentId } = req.body;
+    const currentUser = req.user!;
 
     if (settlementId) {
       const settlement = await prisma.commissionSettlement.findFirst({
         where: { OR: [{ id: settlementId }, { settlementId }] },
+        include: { agent: true },
       });
 
       if (!settlement) {
         return res.status(404).json({ success: false, message: 'Settlement tidak ditemukan' });
+      }
+
+      // Check if sub-agent owns this settlement or is Akasia Pusat
+      if (currentUser.role === 'SUB_AGENT' && settlement.agent.agentId !== currentUser.agentId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Akses Ditolak: Anda tidak dapat mencairkan settlement gerai lain.',
+        });
       }
 
       const updated = await prisma.commissionSettlement.update({
@@ -238,6 +260,14 @@ router.post('/payout', async (req: Request, res: Response) => {
     }
 
     if (agentId) {
+      // Direct agent balance payout requires Akasia Pusat role
+      if (currentUser.role !== 'AKASIA_PUSAT') {
+        return res.status(403).json({
+          success: false,
+          message: 'Akses Ditolak (403): Hanya Akasia Pusat yang berwenang mengeksekusi pembayaran saldo komisi antar sub-agen.',
+        });
+      }
+
       const agent = await prisma.agent.findFirst({
         where: { OR: [{ agentId }, { id: agentId }] },
       });

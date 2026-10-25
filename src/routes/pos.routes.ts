@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../prisma/client';
+import { optionalAuth } from '../middleware/auth.middleware';
 
 const router = Router();
 
@@ -244,7 +245,7 @@ router.post('/calculate-rate', (req: Request, res: Response) => {
 });
 
 // POS Counter Booking & Thermal Label Generation
-router.post('/booking', async (req: Request, res: Response) => {
+router.post('/booking', optionalAuth, async (req: Request, res: Response) => {
   try {
     const {
       agentId = 'AG-0418',
@@ -280,8 +281,13 @@ router.post('/booking', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Data pengirim dan penerima wajib lengkap' });
     }
 
+    // Bind agent to authenticated user if SUB_AGENT
+    const effectiveAgentId = req.user?.role === 'SUB_AGENT'
+      ? (req.user.agentId || 'AG-0418')
+      : agentId;
+
     const agent = await prisma.agent.findFirst({
-      where: { OR: [{ agentId }, { id: agentId }] },
+      where: { OR: [{ agentId: effectiveAgentId }, { id: effectiveAgentId }] },
     });
 
     if (!agent) {
@@ -293,6 +299,15 @@ router.post('/booking', async (req: Request, res: Response) => {
       where: { agentId: agent.id, status: 'OPEN' },
       orderBy: { openedAt: 'desc' },
     });
+
+    // Enforce open shift for cash transactions
+    if (paymentMethod === 'CASH' && !activeShift) {
+      return res.status(400).json({
+        success: false,
+        message: 'Shift kasir belum dibuka. Anda wajib membuka shift kasir terlebih dahulu untuk memproses transaksi tunai dan mencatat laci kas fisik.',
+        requiresShift: true,
+      });
+    }
 
     // Active manifest batch
     let activeBatch = await prisma.manifestBatch.findFirst({
@@ -466,15 +481,21 @@ router.post('/booking', async (req: Request, res: Response) => {
 });
 
 // Open Cashier Shift
-router.post('/shift/open', async (req: Request, res: Response) => {
+router.post('/shift/open', optionalAuth, async (req: Request, res: Response) => {
   try {
     const { agentId, cashierName, shiftType = 'MORNING', startingCash = 500000 } = req.body;
-    if (!cashierName) {
+    
+    const effectiveAgentId = req.user?.role === 'SUB_AGENT'
+      ? (req.user.agentId || agentId)
+      : (agentId || req.user?.agentId);
+
+    const finalCashierName = cashierName || req.user?.fullName;
+    if (!finalCashierName) {
       return res.status(400).json({ success: false, message: 'Nama kasir wajib diisi' });
     }
 
     const agent = await prisma.agent.findFirst({
-      where: agentId ? { OR: [{ agentId }, { id: agentId }] } : { isActive: true },
+      where: effectiveAgentId ? { OR: [{ agentId: effectiveAgentId }, { id: effectiveAgentId }] } : { isActive: true },
     });
 
     if (!agent) {
@@ -502,7 +523,7 @@ router.post('/shift/open', async (req: Request, res: Response) => {
       data: {
         shiftCode,
         agentId: agent.id,
-        cashierName,
+        cashierName: finalCashierName,
         shiftType,
         startingCash: startCash,
         currentCash: startCash,
@@ -517,7 +538,7 @@ router.post('/shift/open', async (req: Request, res: Response) => {
 
     res.status(201).json({
       success: true,
-      message: `Shift kasir ${shiftCode} (${cashierName}) berhasil dibuka`,
+      message: `Shift kasir ${shiftCode} (${finalCashierName}) berhasil dibuka`,
       shift: newShift,
     });
   } catch (error: any) {
@@ -526,7 +547,7 @@ router.post('/shift/open', async (req: Request, res: Response) => {
 });
 
 // Close Cashier Shift & Reconcile Physical Cash
-router.post('/shift/close', async (req: Request, res: Response) => {
+router.post('/shift/close', optionalAuth, async (req: Request, res: Response) => {
   try {
     const { shiftId, actualCashCount, notes } = req.body;
     const shift = await prisma.cashierShift.findFirst({
@@ -563,11 +584,12 @@ router.post('/shift/close', async (req: Request, res: Response) => {
 });
 
 // Active POS Session Overview (Shifts, Tally, Hardware Status)
-router.get('/active-session', async (req: Request, res: Response) => {
+router.get('/active-session', optionalAuth, async (req: Request, res: Response) => {
   try {
     const { agentId } = req.query;
+    const effectiveAgentId = agentId || req.user?.agentId;
     const agent = await prisma.agent.findFirst({
-      where: agentId ? { OR: [{ agentId: String(agentId) }, { id: String(agentId) }] } : { isActive: true },
+      where: effectiveAgentId ? { OR: [{ agentId: String(effectiveAgentId) }, { id: String(effectiveAgentId) }] } : { isActive: true },
       include: {
         shifts: {
           where: { status: 'OPEN' },

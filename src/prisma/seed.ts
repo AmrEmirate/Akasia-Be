@@ -1,9 +1,11 @@
+import bcrypt from 'bcryptjs';
 import prisma from './client';
 
 async function main() {
   console.log('🌱 Seeding Akasia Logistik Sub-Agent POS database...');
 
   // Clean existing data
+  await prisma.user.deleteMany();
   await prisma.complaintLog.deleteMany();
   await prisma.commissionSettlement.deleteMany();
   await prisma.transaction.deleteMany();
@@ -183,6 +185,48 @@ async function main() {
       notes: 'Pelanggan menanyakan estimasi jam penjemputan armada batch ID Express sore ini.',
       resolution: 'Diinfokan bahwa armada ID Express Fleet 04 tiba pukul 16:30 WIB.',
       status: 'RESOLVED',
+    },
+  });
+
+  // 8. Create Official System Users
+  const defaultPasswordHash = bcrypt.hashSync('password123', 10);
+
+  await prisma.user.create({
+    data: {
+      username: 'admin_pusat',
+      fullName: 'Superadmin Akasia Sentral',
+      email: 'admin@akasialogistik.co.id',
+      phone: '0811-9988-7700',
+      passwordHash: defaultPasswordHash,
+      role: 'AKASIA_PUSAT',
+      agentId: null,
+      isActive: true,
+    },
+  });
+
+  await prisma.user.create({
+    data: {
+      username: 'kasir_kuningan',
+      fullName: 'Budi Santoso (Kasir Kuningan)',
+      email: 'kuningan@akasialogistik.co.id',
+      phone: '0811-2233-4455',
+      passwordHash: defaultPasswordHash,
+      role: 'SUB_AGENT',
+      agentId: agent.id,
+      isActive: true,
+    },
+  });
+
+  await prisma.user.create({
+    data: {
+      username: 'kasir_sudirman',
+      fullName: 'Dewi Lestari (Kasir Sudirman)',
+      email: 'sudirman@akasialogistik.co.id',
+      phone: '0812-3344-5566',
+      passwordHash: defaultPasswordHash,
+      role: 'SUB_AGENT',
+      agentId: agent2.id,
+      isActive: true,
     },
   });
 

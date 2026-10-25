@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../prisma/client';
+import { optionalAuth } from '../middleware/auth.middleware';
 
 const router = Router();
 
@@ -89,12 +90,13 @@ router.get('/lookup', async (req: Request, res: Response) => {
 });
 
 // Record Customer Service / In-Store Complaint Note
-router.post('/complaint', async (req: Request, res: Response) => {
+router.post('/complaint', optionalAuth, async (req: Request, res: Response) => {
   try {
     const { transactionId, idExpressAwb, customerPhone, reporterName, issueCategory, notes } = req.body;
+    const finalReporter = reporterName || req.user?.fullName || 'Petugas CS Gerai';
 
-    if (!notes || !reporterName) {
-      return res.status(400).json({ success: false, message: 'Nama pelapor dan catatan keluhan wajib diisi' });
+    if (!notes) {
+      return res.status(400).json({ success: false, message: 'Catatan keluhan pelanggan wajib diisi' });
     }
 
     const complaint = await prisma.complaintLog.create({
@@ -102,7 +104,7 @@ router.post('/complaint', async (req: Request, res: Response) => {
         transactionId: transactionId || undefined,
         idExpressAwb,
         customerPhone,
-        reporterName,
+        reporterName: finalReporter,
         issueCategory: issueCategory || 'GENERAL_INQUIRY',
         notes,
         status: 'OPEN',
