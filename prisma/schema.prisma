@@ -24,6 +24,7 @@ model Agent {
   transactions       Transaction[]
   manifestBatches    ManifestBatch[]
   settlements        CommissionSettlement[]
+  users              User[]
 
   @@map("agents")
 }
@@ -170,4 +171,22 @@ model ComplaintLog {
   transaction    Transaction? @relation(fields: [transactionId], references: [id])
 
   @@map("complaint_logs")
+}
+
+model User {
+  id           String        @id @default(uuid())
+  username     String        @unique // e.g. "admin_pusat", "kasir_kuningan"
+  fullName     String        // e.g. "Superadmin Akasia Sentral", "Budi Santoso"
+  email        String?       @unique
+  phone        String?
+  passwordHash String
+  role         String        @default("SUB_AGENT") // "AKASIA_PUSAT", "SUB_AGENT"
+  agentId      String?       // Relation to Agent (null if role == AKASIA_PUSAT)
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  agent        Agent?        @relation(fields: [agentId], references: [id])
+
+  @@map("users")
 }

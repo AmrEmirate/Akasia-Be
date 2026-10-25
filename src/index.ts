@@ -5,6 +5,7 @@ import posRoutes from './routes/pos.routes';
 import manifestRoutes from './routes/manifest.routes';
 import settlementRoutes from './routes/settlement.routes';
 import searchRoutes from './routes/search.routes';
+import authRoutes from './routes/auth.routes';
 
 dotenv.config();
 
@@ -34,11 +35,13 @@ app.get('/api/health', (req: Request, res: Response) => {
       'Manifest Batch Management & Armada Batch Pickup Handover',
       'Periodic Commission Milestone & Sub-Agent Revenue Sharing Engine',
       'Integrated Multi-Search Lookup & In-Store Complaint Logging',
+      'JWT Authentication & Multi-Role RBAC (Akasia Pusat vs Sub-Agent)',
     ],
   });
 });
 
 // Route Registrations
+app.use('/api/auth', authRoutes);
 app.use('/api/pos', posRoutes);
 app.use('/api/manifest', manifestRoutes);
 app.use('/api/settlement', settlementRoutes);

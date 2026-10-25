@@ -11,6 +11,8 @@
  */
 
 import assert from 'assert';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import prisma from '../prisma/client';
 
 interface TestResult {
@@ -430,6 +432,34 @@ async function executeTestSuite() {
     } catch (dbErr: any) {
       console.log('    ℹ️ DB connection skipped in offline environment');
     }
+  });
+
+  // SUITE 11: JWT AUTHENTICATION & ROLE ACCESS VERIFICATION
+  await runTest('Authentication & RBAC', 'Password hashing verification using bcryptjs', () => {
+    const rawPassword = 'password123';
+    const salt = bcrypt.genSaltSync(10);
+    const hash = bcrypt.hashSync(rawPassword, salt);
+
+    assert(bcrypt.compareSync(rawPassword, hash), 'Valid password must pass bcrypt comparison');
+    assert(!bcrypt.compareSync('wrong_pass', hash), 'Invalid password must fail bcrypt comparison');
+  });
+
+  await runTest('Authentication & RBAC', 'JWT token generation & role decoding (AKASIA_PUSAT vs SUB_AGENT)', () => {
+    const secret = 'test_jwt_secret_key_123';
+    const pusatPayload = { id: 'usr-1', username: 'admin_pusat', role: 'AKASIA_PUSAT', agentId: null };
+    const agentPayload = { id: 'usr-2', username: 'kasir_kuningan', role: 'SUB_AGENT', agentId: 'AG-0418' };
+
+    const tokenPusat = jwt.sign(pusatPayload, secret, { expiresIn: '1h' });
+    const tokenAgent = jwt.sign(agentPayload, secret, { expiresIn: '1h' });
+
+    const decodedPusat: any = jwt.verify(tokenPusat, secret);
+    const decodedAgent: any = jwt.verify(tokenAgent, secret);
+
+    assert.strictEqual(decodedPusat.role, 'AKASIA_PUSAT');
+    assert.strictEqual(decodedPusat.agentId, null);
+
+    assert.strictEqual(decodedAgent.role, 'SUB_AGENT');
+    assert.strictEqual(decodedAgent.agentId, 'AG-0418');
   });
 
   // -------------------------------------------------------------
