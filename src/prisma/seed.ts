@@ -26,6 +26,19 @@ async function main() {
     },
   });
 
+  const agent2 = await prisma.agent.create({
+    data: {
+      agentId: 'AG-0419',
+      branchName: 'Gerai Sudirman Plaza',
+      buildingName: 'Sudirman Plaza, Tower Indofood Lt. LG-02, Jakarta Pusat',
+      picName: 'Dewi Lestari',
+      phone: '0812-3344-5566',
+      cashDrawerBalance: 850000.0,
+      commissionBalance: 245000.0,
+      isActive: true,
+    },
+  });
+
   // 2. Create Cashier Shift
   const shift = await prisma.cashierShift.create({
     data: {
